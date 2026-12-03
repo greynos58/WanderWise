@@ -32,17 +32,18 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 TRAVEL_STYLES = ("Budget", "Moderate", "Luxury")
 BUDGET_PREFERENCES = {
     "Budget Saver": (
-        "Prioritise affordability: recommend economical accommodation, local dining, "
-        "and low-cost or free activities while minimising unnecessary expenses."
+        "Economical tier: recommend budget hostels, guesthouses, or standard 2-star stays, "
+        "local eateries/street food, sleeper/rail/shared transit, and free or low-cost attractions."
     ),
     "Balanced Experience": (
-        "Provide a sensible balance of comfort, quality, and expenditure: recommend "
-        "solid mid-range stays and experiences without automatically minimising costs."
+        "Mid-range comfort tier: recommend solid 3-star hotels or well-rated homestays, "
+        "sit-down regional restaurants, comfortable AC rail/cab or standard economy intercity transit, "
+        "and worthwhile paid sightseeing experiences."
     ),
     "Premium / Use My Budget": (
-        "Prioritise a richer, higher-comfort experience: recommend upscale/luxury stays, "
-        "fine dining, private transport, and curated activities targeting ~85–95% of the "
-        "budget when genuinely worthwhile, without inventing absurd or filler expenses."
+        "Upscale experience tier: recommend upscale 4-to-5-star hotels or boutique resorts, "
+        "fine dining, flights or private AC chauffeur vehicles, and curated or private guided "
+        "experiences at realistic upper-tier market rates (without inventing absurd filler costs)."
     ),
 }
 DEFAULT_BUDGET_PREFERENCE = "Balanced Experience"
@@ -126,12 +127,17 @@ class DayPlan(BaseModel):
 
 
 class BudgetBreakdown(BaseModel):
-    """Represents AI-estimated trip expenses in INR by category."""
+    """Represents independently estimated trip expenses in INR across all six categories."""
 
+    intercity_transportation_inr: int = Field(
+        default=0,
+        ge=0,
+        description="Estimated round-trip intercity travel cost in INR between departure city and destination for the group.",
+    )
     accommodation_inr: int = Field(..., ge=0, description="Estimated stay cost in INR.")
     food_inr: int = Field(..., ge=0, description="Estimated food and dining cost in INR.")
     local_transportation_inr: int = Field(
-        ..., ge=0, description="Estimated local transport cost in INR."
+        ..., ge=0, description="Estimated local sightseeing transport cost in INR."
     )
     activities_sightseeing_inr: int = Field(
         ..., ge=0, description="Estimated entry fees and activities cost in INR."
@@ -142,9 +148,10 @@ class BudgetBreakdown(BaseModel):
 
     @property
     def total_inr(self) -> int:
-        """Compute exact total estimated cost across all five categories."""
+        """Compute exact total estimated cost across all six categories."""
         return (
-            self.accommodation_inr
+            self.intercity_transportation_inr
+            + self.accommodation_inr
             + self.food_inr
             + self.local_transportation_inr
             + self.activities_sightseeing_inr
@@ -152,8 +159,125 @@ class BudgetBreakdown(BaseModel):
         )
 
 
+class CostEstimate(BaseModel):
+    """
+    Stage A: Independent trip cost estimate in INR.
+    Generated strictly from trip parameters, style, and budget mode — never conditioned on user budget.
+    """
+
+    intercity_transportation_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated round-trip intercity travel cost in INR for the entire group.",
+    )
+    accommodation_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated accommodation cost in INR for all nights and rooms needed by the group.",
+    )
+    food_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated food and dining cost in INR for the entire group across all days.",
+    )
+    local_transportation_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated local sightseeing and in-city transport cost in INR for the entire group.",
+    )
+    activities_sightseeing_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated entry fees, permits, and activities cost in INR for the entire group.",
+    )
+    miscellaneous_inr: int = Field(
+        ...,
+        ge=0,
+        description="Estimated incidental/miscellaneous buffer in INR for the entire group.",
+    )
+    rooms_assumed: int = Field(
+        default=1,
+        ge=1,
+        description="Number of rooms or stay units assumed for the group size.",
+    )
+    nights_assumed: int = Field(
+        default=1,
+        ge=0,
+        description="Number of accommodation nights assumed.",
+    )
+    intercity_mode_assumed: str = Field(
+        default="",
+        description="Assumed round-trip intercity transport mode matching travel style and budget mode.",
+    )
+    accommodation_tier_assumed: str = Field(
+        default="",
+        description="Assumed accommodation category matching travel style and budget mode.",
+    )
+    cost_assumptions: list[str] = Field(
+        default_factory=list,
+        description="Concise bullet points showing realistic unit rates and group assumptions.",
+    )
+
+    def to_breakdown(self) -> BudgetBreakdown:
+        """Convert this independent Stage A estimate into a BudgetBreakdown model."""
+        return BudgetBreakdown(
+            intercity_transportation_inr=self.intercity_transportation_inr,
+            accommodation_inr=self.accommodation_inr,
+            food_inr=self.food_inr,
+            local_transportation_inr=self.local_transportation_inr,
+            activities_sightseeing_inr=self.activities_sightseeing_inr,
+            miscellaneous_inr=self.miscellaneous_inr,
+        )
+
+
+class ItineraryNarrative(BaseModel):
+    """
+    Stage B: Day-by-day schedule and guidance anchored to Stage A costs and Stage B feasibility.
+    """
+
+    destination_intro: str = Field(
+        ..., min_length=1, description="Short welcoming overview of the destination."
+    )
+    infeasibility_reasons: list[str] = Field(
+        default_factory=list,
+        description="Specific Stage A cost drivers exceeding the user's entered budget, if insufficient.",
+    )
+    recommended_adjustments: list[str] = Field(
+        default_factory=list,
+        description="Practical alternatives (revised budget, Budget Saver mode, or shorter trip) if insufficient.",
+    )
+    unused_budget_explanation: str = Field(
+        default="",
+        description="Explanation when remaining budget far exceeds realistic trip costs.",
+    )
+    days: list[DayPlan] = Field(
+        default_factory=list,
+        description="Day-by-day travel schedule (empty if budget is insufficient).",
+    )
+    budget_assessment: str = Field(
+        default="",
+        description="Explanation comparing the fixed Stage A estimate against the user's entered budget.",
+    )
+    accommodation_suggestions: list[str] = Field(
+        default_factory=list,
+        description="Suggested neighbourhoods, hotel tiers, or property styles (without fake live prices).",
+    )
+    transportation_recommendations: list[str] = Field(
+        default_factory=list,
+        description="Practical guidance on reaching the destination and travelling locally.",
+    )
+    practical_tips: list[str] = Field(
+        default_factory=list,
+        description="Practical travel tips tailored to the destination and trip.",
+    )
+    packing_checklist: list[str] = Field(
+        default_factory=list,
+        description="Smart packing checklist tailored to destination, duration, and planned activities.",
+    )
+
+
 class TravelItinerary(BaseModel):
-    """Complete travel itinerary and budget feasibility analysis returned by Gemini."""
+    """Complete travel itinerary and deterministic budget feasibility result."""
 
     destination_intro: str = Field(
         ..., min_length=1, description="Short welcoming overview of the destination."
@@ -161,14 +285,17 @@ class TravelItinerary(BaseModel):
     budget_feasibility: Literal["insufficient", "sufficient", "generous"] = Field(
         default="sufficient",
         description=(
-            "Whether the user's budget is 'insufficient' for realistic minimum costs, "
-            "'sufficient' for a complete trip, or 'generous' (far exceeds realistic trip costs)."
+            "Deterministic Stage B classification: 'insufficient', 'sufficient', or 'generous'."
         ),
     )
     estimated_minimum_budget_inr: int = Field(
         default=0,
         ge=0,
-        description="Realistic minimum total group cost in INR for this destination, duration, and group size.",
+        description="Independent Stage A estimated total trip cost in INR for the selected style and mode.",
+    )
+    cost_assumptions: list[str] = Field(
+        default_factory=list,
+        description="Unit assumptions underlying Stage A independent cost estimation.",
     )
     infeasibility_reasons: list[str] = Field(
         default_factory=list,
@@ -176,22 +303,21 @@ class TravelItinerary(BaseModel):
     )
     recommended_adjustments: list[str] = Field(
         default_factory=list,
-        description="Suggested revised budget, shorter duration, or practical adjustments if budget is tight or insufficient.",
+        description="Suggested revised budget, shorter duration, or practical adjustments if insufficient.",
     )
     unused_budget_explanation: str = Field(
         default="",
-        description="Explanation when a generous budget cannot sensibly be spent without absurd purchases.",
+        description="Explanation when remaining budget exceeds realistic trip costs.",
     )
     days: list[DayPlan] = Field(
         default_factory=list,
-        description="Day-by-day travel schedule (empty if budget is strictly infeasible).",
+        description="Day-by-day travel schedule (empty if budget is insufficient).",
     )
     budget_breakdown: BudgetBreakdown
     budget_assessment: str = Field(
         default="",
         description=(
-            "Explanation of how the estimated budget fits the chosen budget mode, "
-            "limitations/adjustments if tight or insufficient, or worthwhile upgrades if unused budget remains."
+            "Explanation of how the independent cost estimate compares with the user's entered budget."
         ),
     )
     accommodation_suggestions: list[str] = Field(
@@ -359,6 +485,11 @@ def validate_inputs(
     assert isinstance(departure_date, date) and isinstance(return_date, date)
     date_nights = (return_date - departure_date).days
     date_days_inclusive = date_nights + 1
+    nights = (
+        date_nights
+        if int(days) in (date_nights, date_days_inclusive)
+        else max(0, int(days) - 1)
+    )
 
     date_mismatch_note = ""
     if int(days) not in (date_nights, date_days_inclusive):
@@ -375,6 +506,7 @@ def validate_inputs(
         "departure_date": departure_date.isoformat(),
         "return_date": return_date.isoformat(),
         "days": int(days),
+        "nights": int(nights),
         "date_span_nights": date_nights,
         "date_mismatch_note": date_mismatch_note,
         "travellers": int(travellers),
@@ -453,20 +585,44 @@ def build_booking_links(
 # ---------------------------------------------------------------------------
 # Prompt Builder & Gemini API Integration
 # ---------------------------------------------------------------------------
-def compute_budget_summary(
-    itinerary: TravelItinerary, trip_inputs: dict[str, Any]
-) -> dict[str, int]:
+# Stage A (Independent Cost Estimation) & Stage B (Deterministic Feasibility)
+# ---------------------------------------------------------------------------
+def get_estimation_signature(trip_inputs: dict[str, Any]) -> tuple[Any, ...]:
     """
-    Validate category-wise costs and compute exact deterministic totals without
-    silently scaling down or altering Gemini's category amounts.
+    Build a canonical cache key containing ONLY budget-independent trip inputs.
+    Changing `budget_inr` never alters this signature.
     """
-    budget = itinerary.budget_breakdown
+    days = int(trip_inputs["days"])
+    nights = int(trip_inputs.get("nights", max(0, days - 1)))
+    return (
+        str(trip_inputs["departure_city"]).strip().lower(),
+        str(trip_inputs["destination"]).strip().lower(),
+        str(trip_inputs["departure_date"]),
+        str(trip_inputs["return_date"]),
+        days,
+        nights,
+        int(trip_inputs["travellers"]),
+        str(trip_inputs["travel_style"]),
+        str(trip_inputs["budget_preference"]),
+        tuple(sorted(str(item) for item in trip_inputs.get("interests", []))),
+        str(trip_inputs.get("preferences", "")).strip().lower(),
+    )
+
+
+def evaluate_budget_breakdown(
+    breakdown: BudgetBreakdown, trip_inputs: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Stage B deterministic financial arithmetic and feasibility evaluation.
+    Computes exact totals, per-person cost, shortfall, and remaining surplus.
+    """
     categories = (
-        budget.accommodation_inr,
-        budget.food_inr,
-        budget.local_transportation_inr,
-        budget.activities_sightseeing_inr,
-        budget.miscellaneous_inr,
+        breakdown.intercity_transportation_inr,
+        breakdown.accommodation_inr,
+        breakdown.food_inr,
+        breakdown.local_transportation_inr,
+        breakdown.activities_sightseeing_inr,
+        breakdown.miscellaneous_inr,
     )
     if any(amount < 0 for amount in categories):
         raise TravelPlannerError(
@@ -476,83 +632,191 @@ def compute_budget_summary(
     estimated_total = sum(categories)
     user_budget = int(trip_inputs["budget_inr"])
     travellers = max(1, int(trip_inputs["travellers"]))
-    remaining = user_budget - estimated_total
+    budget_shortfall = max(0, estimated_total - user_budget)
+    remaining_budget = max(0, user_budget - estimated_total)
     per_person_estimated = round(estimated_total / travellers)
     per_person_budget = round(user_budget / travellers)
+
+    if user_budget < estimated_total:
+        feasibility: Literal["insufficient", "sufficient", "generous"] = "insufficient"
+    elif (
+        estimated_total > 0
+        and user_budget >= int(estimated_total * 1.4)
+        and remaining_budget >= 15000
+    ):
+        feasibility = "generous"
+    else:
+        feasibility = "sufficient"
 
     return {
         "user_budget_inr": user_budget,
         "estimated_total_inr": estimated_total,
-        "remaining_budget_inr": remaining,
+        "budget_shortfall_inr": budget_shortfall,
+        "remaining_budget_inr": remaining_budget,
         "per_person_estimated_inr": per_person_estimated,
         "per_person_budget_inr": per_person_budget,
         "travellers": travellers,
+        "feasibility": feasibility,
     }
 
 
-def build_travel_prompt(trip_inputs: dict[str, Any]) -> str:
-    """Build a clear, structured prompt for Gemini based on validated trip inputs."""
+def compute_budget_summary(
+    itinerary: TravelItinerary, trip_inputs: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Validate all six category-wise costs and return exact deterministic financial metrics.
+    """
+    return evaluate_budget_breakdown(itinerary.budget_breakdown, trip_inputs)
+
+
+def build_cost_estimation_prompt(trip_inputs: dict[str, Any]) -> str:
+    """
+    Stage A prompt: estimate realistic INR group trip costs strictly from route, dates,
+    duration, nights, group size, style, budget mode, and interests.
+    NEVER receives or mentions the user's entered budget (`budget_inr`).
+    """
+    days = int(trip_inputs["days"])
+    nights = int(trip_inputs.get("nights", max(0, days - 1)))
+    travellers = int(trip_inputs["travellers"])
     interests_text = ", ".join(trip_inputs["interests"])
     preferences_text = (
         trip_inputs["preferences"]
-        if trip_inputs["preferences"]
+        if trip_inputs.get("preferences")
         else "No extra preferences specified."
     )
     budget_pref = trip_inputs["budget_preference"]
     budget_guidance = BUDGET_PREFERENCES[budget_pref]
-    per_person_limit = round(trip_inputs["budget_inr"] / trip_inputs["travellers"])
 
     return f"""
-Plan a realistic travel itinerary and honest INR budget evaluation in JSON format for:
+Estimate the realistic, independent market cost in INR (Indian Rupees) in JSON format for the following group trip:
 
 - Departure city: {trip_inputs['departure_city']}
 - Destination: {trip_inputs['destination']}
 - Travel dates: {trip_inputs['departure_date']} to {trip_inputs['return_date']}
-- Requested itinerary duration: {trip_inputs['days']} day(s)
-- Number of travellers: {trip_inputs['travellers']}
-- User's total group budget: ₹{trip_inputs['budget_inr']:,} INR (approx. ₹{per_person_limit:,} INR per person)
-- Travel style preference: {trip_inputs['travel_style']}
-- Selected Budget Mode: {budget_pref}
-  Budget Mode Rules: {budget_guidance}
+- Trip duration: {days} day(s)
+- Accommodation nights: {nights} night(s)
+- Number of travellers: {travellers}
+- Travel style: {trip_inputs['travel_style']}
+- Selected experience tier (Budget Mode): {budget_pref}
+  Tier definition: {budget_guidance}
 - Interests: {interests_text}
 - Additional preferences: {preferences_text}
 
-CRITICAL BUDGET & FEASIBILITY RULES:
-1. First evaluate realistic real-world ground costs in INR for {trip_inputs['days']} day(s) in {trip_inputs['destination']} for ALL {trip_inputs['travellers']} traveller(s) combined (accommodation nights, daily meals, local transport, monument/activity entry fees, and misc expenses).
-   - Set `estimated_minimum_budget_inr` to the honest, realistic minimum total group cost in INR for a viable {trip_inputs['days']}-day trip for {trip_inputs['travellers']} traveller(s).
-   - NEVER fabricate impossible prices (such as ₹100/night rooms or ₹50/day meals) just to make an insufficient budget appear feasible.
+STRICT INDEPENDENT ESTIMATION RULES (STAGE A):
+1. Estimate realistic real-world ground costs in INR for ALL {travellers} traveller(s) combined across ALL 6 expense categories:
+   - `intercity_transportation_inr`: Round-trip travel between {trip_inputs['departure_city']} and {trip_inputs['destination']} for {travellers} people (matching {trip_inputs['travel_style']} + {budget_pref} mode; e.g., AC rail/bus/cab/flights depending on distance and mode).
+   - `accommodation_inr`: {nights} night(s) of stay for {travellers} people in {trip_inputs['destination']} (`rooms_assumed` should reflect realistic occupancy, typically 2–3 guests per room for groups, or group dorms/hostels for Budget Saver).
+   - `food_inr`: All {days} day(s) of meals, breakfast/lunch/dinner, snacks, and tea/coffee for {travellers} travellers.
+   - `local_transportation_inr`: Local sightseeing cabs/tempo traveller/auto/public transit for {travellers} travellers over {days} day(s) (remember larger groups such as 6–12 travellers require a tempo traveller or multiple SUVs).
+   - `activities_sightseeing_inr`: Entry tickets, cable cars/permits, adventure or cultural experiences for {travellers} people aligned with: {interests_text}.
+   - `miscellaneous_inr`: Realistic 5–10% practical buffer (tolls, parking, local permits, tips, drinking water).
+2. Anchor strictly to real-world Indian/international travel market rates for the chosen tier (`{budget_pref}` and `{trip_inputs['travel_style']}`):
+   - "Budget Saver" < "Balanced Experience" < "Premium / Use My Budget" in unit quality.
+   - Never fabricate impossibly low prices (such as ₹100/night private rooms or ₹50/day full meals).
+   - Never add absurd filler luxury items (private jets, yachts, fake fees).
+3. Record your exact assumptions cleanly in `rooms_assumed`, `nights_assumed` ({nights}), `intercity_mode_assumed`, `accommodation_tier_assumed`, and 3–5 concise unit-rate items in `cost_assumptions`.
+""".strip()
 
-2. Classify `budget_feasibility`:
-   - "insufficient": If ₹{trip_inputs['budget_inr']:,} INR is below the realistic minimum needed for a viable {trip_inputs['days']}-day trip for {trip_inputs['travellers']} traveller(s).
-     * When "insufficient": Set `days` to `[]` (do NOT fabricate a complete fake itinerary).
-     * Put the realistic minimum category-wise cost breakdown in `budget_breakdown` so the user sees the real cost vs. their entered budget.
-     * Populate `infeasibility_reasons` with the specific costs (e.g. accommodation nights, meals, transport, entry fees) that exceed ₹{trip_inputs['budget_inr']:,} INR.
-     * Populate `recommended_adjustments` with concrete alternatives (a realistic revised budget in INR or a shorter trip duration).
-     * Explain the shortfall clearly in `budget_assessment`.
-   - "sufficient": If ₹{trip_inputs['budget_inr']:,} INR can realistically cover the trip under the selected mode.
-     * Generate all {trip_inputs['days']} day plan(s) (numbered 1 to {trip_inputs['days']}).
-     * If the budget is tight (e.g. close to minimum for Balanced Experience), explain any trade-offs or limitations honestly in `budget_assessment`.
-   - "generous": If ₹{trip_inputs['budget_inr']:,} INR far exceeds what even a top-tier luxury {trip_inputs['days']}-day trip in {trip_inputs['destination']} can sensibly cost.
-     * Generate all {trip_inputs['days']} day plan(s) at realistic luxury/bespoke pricing.
-     * Do NOT invent absurd expenses (private jets, buying property, fake fees) just to exhaust the budget.
-     * Explain clearly in `unused_budget_explanation` and `budget_assessment` why the remaining amount cannot sensibly be spent on this trip without adding meaningless luxury padding.
 
-3. Apply the Selected Budget Mode strictly when feasible ("sufficient" or "generous"):
-   - "Budget Saver": Budget is a spending limit, not a target. Prioritise economical stays, local eateries, public/shared transit, and affordable attractions to preserve savings.
-   - "Balanced Experience": Budget is a spending limit, not a target. Recommend solid, comfortable mid-range hotels, sit-down dining, convenient local cabs/transit, and worthwhile paid experiences—do NOT artificially minimise costs to ultra-budget levels when the user can comfortably afford mid-range quality.
-   - "Premium / Use My Budget": Budget is BOTH a spending target (~85–95% when genuinely worthwhile options exist) and a spending limit. Override low-cost defaults: recommend upscale/heritage/5-star hotels, fine dining, private chauffeur-driven transport, private guided tours, and premium curated experiences appropriate to {trip_inputs['destination']}, while staying honest to real-world luxury rates (never inventing fake charges if the budget is super-generous).
+def build_travel_prompt(trip_inputs: dict[str, Any]) -> str:
+    """Backward-compatible wrapper returning Stage A's budget-independent cost prompt."""
+    return build_cost_estimation_prompt(trip_inputs)
 
-4. Category Breakdown & Consistency:
-   - Populate `budget_breakdown` (`accommodation_inr`, `food_inr`, `local_transportation_inr`, `activities_sightseeing_inr`, `miscellaneous_inr`) with realistic non-negative integer INR amounts for ALL {trip_inputs['travellers']} traveller(s) across the entire trip.
-   - Ensure each day's `estimated_day_cost_inr` (when `days` is non-empty) aligns with the daily share of the chosen mode and group size.
 
-5. Additional Required Sections:
-   - `destination_intro`: Concise, engaging overview of {trip_inputs['destination']}.
-   - `accommodation_suggestions`: Recommended neighbourhoods and stay tiers matching "{budget_pref}" (NO fake live prices).
-   - `transportation_recommendations`: Reaching {trip_inputs['destination']} from {trip_inputs['departure_city']} and travelling locally.
-   - `practical_tips`: 4 to 6 practical tips (etiquette, safety, packing, transit, advance booking).
-   - `packing_checklist`: 8 to 14 practical items tailored to {trip_inputs['destination']}, {trip_inputs['days']} day(s), and planned activities (clothing, footwear, documents, tech, activity-specific gear).
-   - NEVER invent live hotel rates, live flight fares, real-time availability, or live weather forecasts.
+def build_itinerary_prompt(
+    trip_inputs: dict[str, Any],
+    cost_estimate: CostEstimate,
+    feasibility_summary: dict[str, Any],
+) -> str:
+    """
+    Stage B prompt: build either shortfall guidance (`insufficient`) or a full day-by-day
+    itinerary (`sufficient`/`generous`) strictly locked to Stage A's independent cost estimate.
+    """
+    breakdown = cost_estimate.to_breakdown()
+    est_total = feasibility_summary["estimated_total_inr"]
+    user_budget = feasibility_summary["user_budget_inr"]
+    shortfall = feasibility_summary["budget_shortfall_inr"]
+    remaining = feasibility_summary["remaining_budget_inr"]
+    feasibility = feasibility_summary["feasibility"]
+    days = int(trip_inputs["days"])
+    nights = int(trip_inputs.get("nights", max(0, days - 1)))
+    travellers = int(trip_inputs["travellers"])
+    on_trip_total = est_total - breakdown.intercity_transportation_inr
+    approx_daily = round(on_trip_total / max(1, days))
+    assumptions_text = "\n".join(f"  * {item}" for item in cost_estimate.cost_assumptions) or "  * Standard tier assumptions."
+
+    if feasibility == "insufficient":
+        mode_instructions = f"""
+STAGE B STATUS: INSUFFICIENT BUDGET (DETERMINISTIC PYTHON RESULT)
+- The user's entered budget (₹{user_budget:,}) is BELOW Stage A's fixed estimated cost (₹{est_total:,}).
+- Shortfall is EXACTLY ₹{shortfall:,}.
+- You MUST:
+  1. Set `days` to `[]` (do NOT fabricate a fake full itinerary).
+  2. Populate `infeasibility_reasons` using the exact Stage A numbers above (highlighting major cost drivers such as intercity travel, accommodation rooms/nights, local transport, and meals).
+  3. Populate `recommended_adjustments` with concrete, practical ways to bridge the ₹{shortfall:,} gap (for example: increase budget to at least ₹{est_total:,}, try "Budget Saver" mode, switch intercity transport to sleeper/AC train, or shorten trip duration).
+  4. Write a concise `budget_assessment` explaining the ₹{shortfall:,} shortfall accurately using ONLY Stage A's ₹{est_total:,} estimate.
+  5. Do NOT quote or invent a higher minimum cost than ₹{est_total:,}. Set `unused_budget_explanation` to `""`.
+""".strip()
+    elif feasibility == "generous":
+        mode_instructions = f"""
+STAGE B STATUS: GENEROUS SURPLUS (DETERMINISTIC PYTHON RESULT)
+- The user's entered budget (₹{user_budget:,}) exceeds Stage A's fixed estimated cost (₹{est_total:,}) by ₹{remaining:,}.
+- You MUST:
+  1. Generate ALL {days} day plan(s) numbered 1 to {days} matching `{trip_inputs['budget_preference']}` tier.
+  2. Keep each day's `estimated_day_cost_inr` realistic and aligned with the Stage A on-trip share (~₹{approx_daily:,}/day on average; never inflate expenses to match ₹{user_budget:,}!).
+  3. Populate `unused_budget_explanation` and `budget_assessment` clearly explaining that Stage A's estimated trip cost is ₹{est_total:,}, leaving ₹{remaining:,} as unspent buffer/savings (without inventing absurd filler expenses or claiming more budget is needed).
+  4. Leave `infeasibility_reasons` empty (`[]`).
+""".strip()
+    else:
+        mode_instructions = f"""
+STAGE B STATUS: SUFFICIENT BUDGET (DETERMINISTIC PYTHON RESULT)
+- The user's entered budget (₹{user_budget:,}) covers Stage A's fixed estimated cost (₹{est_total:,}), leaving ₹{remaining:,} remaining buffer.
+- You MUST:
+  1. Generate ALL {days} day plan(s) numbered 1 to {days} matching `{trip_inputs['budget_preference']}` tier.
+  2. Keep each day's `estimated_day_cost_inr` consistent with the Stage A on-trip share (~₹{approx_daily:,}/day on average; never claim the trip needs more than ₹{user_budget:,}!).
+  3. Write a concise `budget_assessment` noting that ₹{user_budget:,} covers the ₹{est_total:,} estimated cost with ₹{remaining:,} remaining contingency.
+  4. Leave `infeasibility_reasons` empty (`[]`) and `unused_budget_explanation` empty (`""`).
+""".strip()
+
+    interests_text = ", ".join(trip_inputs["interests"])
+    preferences_text = trip_inputs.get("preferences") or "No extra preferences specified."
+
+    return f"""
+Create the travel itinerary narrative and practical recommendations in JSON format anchored STRICTLY to the already-calculated Stage A trip cost below.
+
+TRIP CONTEXT:
+- Route: {trip_inputs['departure_city']} -> {trip_inputs['destination']}
+- Dates: {trip_inputs['departure_date']} to {trip_inputs['return_date']} ({days} day(s), {nights} night(s))
+- Travellers: {travellers}
+- Travel style & mode: {trip_inputs['travel_style']} | {trip_inputs['budget_preference']}
+- Interests: {interests_text}
+- Additional preferences: {preferences_text}
+
+FIXED STAGE A INDEPENDENT COST ESTIMATE (DO NOT ALTER OR INFLATE):
+- Intercity Transportation ({cost_estimate.intercity_mode_assumed or 'round-trip'}): ₹{breakdown.intercity_transportation_inr:,}
+- Accommodation ({cost_estimate.rooms_assumed} room(s) x {cost_estimate.nights_assumed} night(s), {cost_estimate.accommodation_tier_assumed or trip_inputs['budget_preference']}): ₹{breakdown.accommodation_inr:,}
+- Food & Dining: ₹{breakdown.food_inr:,}
+- Local Transportation: ₹{breakdown.local_transportation_inr:,}
+- Activities & Sightseeing: ₹{breakdown.activities_sightseeing_inr:,}
+- Miscellaneous Expenses: ₹{breakdown.miscellaneous_inr:,}
+- FIXED Estimated Total (Group): ₹{est_total:,} (approx. ₹{feasibility_summary['per_person_estimated_inr']:,} per person)
+- Stage A Assumptions:
+{assumptions_text}
+
+STAGE B FINANCIAL COMPARISON:
+- User Entered Budget: ₹{user_budget:,}
+- Budget Shortfall: ₹{shortfall:,}
+- Remaining Budget: ₹{remaining:,}
+
+{mode_instructions}
+
+ADDITIONAL REQUIRED FIELDS:
+- `destination_intro`: Engaging overview of {trip_inputs['destination']}.
+- `accommodation_suggestions`: 3–5 neighbourhood/property-tier suggestions matching `{trip_inputs['budget_preference']}` (NO fake live prices).
+- `transportation_recommendations`: Reaching {trip_inputs['destination']} from {trip_inputs['departure_city']} and local group mobility for {travellers} people.
+- `practical_tips`: 4–6 practical tips (etiquette, packing, transit, advance booking).
+- `packing_checklist`: 8–14 smart items tailored to {trip_inputs['destination']}, {days} day(s), and selected interests.
+- NEVER invent live hotel rates, live flight fares, real-time availability, or live weather forecasts.
 """.strip()
 
 
@@ -565,50 +829,81 @@ def _extract_json_payload(raw_text: str) -> str:
     return cleaned.strip()
 
 
-def parse_itinerary_response(response: Any) -> TravelItinerary:
-    """
-    Validate and convert a Gemini SDK response (or mock response) into TravelItinerary.
-    Raises TravelPlannerError if the response is empty or invalid.
-    """
+def _parse_model_response(
+    response: Any, model_cls: type[BaseModel], label: str
+) -> BaseModel:
+    """Shared strict parser for SDK-parsed or raw JSON Gemini responses."""
     if response is None:
-        raise TravelPlannerError("Received an empty response from Gemini. Please try again.")
+        raise TravelPlannerError(f"Received an empty {label} response from Gemini. Please try again.")
 
-    # Prefer SDK-parsed model when available, otherwise parse raw JSON text
     parsed_obj = getattr(response, "parsed", None)
-    if isinstance(parsed_obj, TravelItinerary):
+    if isinstance(parsed_obj, model_cls):
         return parsed_obj
     if isinstance(parsed_obj, dict):
         try:
-            return TravelItinerary.model_validate(parsed_obj)
+            return model_cls.model_validate(parsed_obj)
         except ValidationError as exc:
             raise TravelPlannerError(
-                "Gemini returned an incomplete itinerary structure. Please try again."
+                f"Gemini returned an incomplete {label} structure. Please try again."
             ) from exc
 
     raw_text = getattr(response, "text", None)
     if not raw_text or not str(raw_text).strip():
         raise TravelPlannerError(
-            "Gemini did not return any itinerary text. Please try again."
+            f"Gemini did not return any {label} text. Please try again."
         )
 
     try:
         data = json.loads(_extract_json_payload(str(raw_text)))
-        return TravelItinerary.model_validate(data)
+        return model_cls.model_validate(data)
     except (json.JSONDecodeError, ValidationError) as exc:
         raise TravelPlannerError(
-            "Could not read the itinerary format returned by Gemini. Please click "
+            f"Could not read the {label} format returned by Gemini. Please click "
             "'Generate Again' to retry."
         ) from exc
+
+
+def parse_cost_estimate_response(response: Any) -> CostEstimate:
+    """Validate and convert a Gemini SDK response into CostEstimate."""
+    parsed = _parse_model_response(response, CostEstimate, "cost estimate")
+    assert isinstance(parsed, CostEstimate)
+    return parsed
+
+
+def parse_narrative_response(response: Any) -> ItineraryNarrative:
+    """Validate and convert a Gemini SDK response into ItineraryNarrative."""
+    parsed = _parse_model_response(response, ItineraryNarrative, "itinerary")
+    assert isinstance(parsed, ItineraryNarrative)
+    return parsed
+
+
+def parse_itinerary_response(response: Any) -> TravelItinerary:
+    """
+    Validate and convert a Gemini SDK response (or mock response) into TravelItinerary.
+    Raises TravelPlannerError if the response is empty or invalid.
+    """
+    parsed = _parse_model_response(response, TravelItinerary, "itinerary")
+    assert isinstance(parsed, TravelItinerary)
+    return parsed
 
 
 def validate_itinerary_output(
     itinerary: TravelItinerary, trip_inputs: dict[str, Any]
 ) -> TravelItinerary:
     """
-    Perform strict post-parse verification of budget arithmetic and feasibility
-    without silently scaling down expenses or reducing itinerary quality.
+    Enforce Stage B deterministic consistency on any TravelItinerary object:
+    total, per-person, shortfall, remaining, and feasibility status always match exact category sums.
     """
-    compute_budget_summary(itinerary, trip_inputs)
+    summary = compute_budget_summary(itinerary, trip_inputs)
+    feasibility = summary["feasibility"]
+    itinerary.budget_feasibility = feasibility
+    itinerary.estimated_minimum_budget_inr = int(summary["estimated_total_inr"])
+    if feasibility == "insufficient":
+        itinerary.unused_budget_explanation = ""
+    else:
+        itinerary.infeasibility_reasons = []
+        if feasibility == "sufficient":
+            itinerary.unused_budget_explanation = ""
     return itinerary
 
 
@@ -677,36 +972,123 @@ def _call_gemini_json(
         ) from exc
 
 
-def generate_itinerary(
+def estimate_trip_cost(
     trip_inputs: dict[str, Any],
     client: Any | None = None,
     model_name: str | None = None,
-) -> TravelItinerary:
+) -> CostEstimate:
     """
-    Call Gemini via google-genai's client.models.generate_content() and return a
-    validated TravelItinerary. Accepts an optional client for testing with mocks.
+    Stage A: Obtain an independent real-world INR cost breakdown from Gemini
+    without passing `budget_inr` anywhere in the prompt or system instruction.
     """
-    prompt = build_travel_prompt(trip_inputs)
+    # Defensive copy containing ONLY non-budget trip fields
+    budget_blind_inputs = {
+        k: v for k, v in trip_inputs.items() if k != "budget_inr"
+    }
+    prompt = build_cost_estimation_prompt(budget_blind_inputs)
     system_instruction = (
-        "You are WanderWise, a realistic and candid AI travel planner. "
-        "Always return valid JSON matching the requested schema. "
-        "Respect realistic real-world travel costs in INR: never fabricate an "
-        "artificially cheap trip to fit an insufficient budget, never default to "
-        "budget-saving when the user selected Balanced Experience or Premium / Use My Budget, "
-        "and never invent absurd luxury expenses when a budget far exceeds sensible trip costs. "
-        "Never fabricate live hotel rates, live flight fares, live weather forecasts, "
-        "or live ticket availability."
+        "You are WanderWise Cost Estimator, a realistic Indian & international travel cost analyst. "
+        "Always return valid JSON matching the CostEstimate schema. "
+        "Estimate honest, market-aligned INR expenses across all six categories solely from the "
+        "route, travel dates, duration, nights, traveller count, travel style, and experience tier. "
+        "Never assume a hidden spending target or invent absurd charges."
     )
     response = _call_gemini_json(
         prompt=prompt,
         system_instruction=system_instruction,
-        response_schema=TravelItinerary,
-        temperature=0.7,
+        response_schema=CostEstimate,
+        temperature=0.0,
         client=client,
         model_name=model_name,
     )
-    parsed_itinerary = parse_itinerary_response(response)
-    return validate_itinerary_output(parsed_itinerary, trip_inputs)
+    cost_estimate = parse_cost_estimate_response(response)
+    if cost_estimate.to_breakdown().total_inr <= 0:
+        raise TravelPlannerError(
+            "Received a zero total cost estimate from Gemini. Please click 'Generate Again' to retry."
+        )
+    return cost_estimate
+
+
+def generate_itinerary(
+    trip_inputs: dict[str, Any],
+    client: Any | None = None,
+    model_name: str | None = None,
+    cost_estimate: CostEstimate | None = None,
+    cost_cache: dict[Any, Any] | None = None,
+) -> TravelItinerary:
+    """
+    Two-stage itinerary pipeline:
+      Stage A: Independent cost estimation (never sees user's budget).
+      Stage B: Deterministic feasibility evaluation + itinerary/alternatives generation
+               anchored strictly to Stage A's fixed costs.
+    """
+    stage_a_estimate = cost_estimate
+    sig = get_estimation_signature(trip_inputs)
+    if stage_a_estimate is None and cost_cache is not None and sig in cost_cache:
+        cached_val = cost_cache[sig]
+        stage_a_estimate = (
+            cached_val
+            if isinstance(cached_val, CostEstimate)
+            else CostEstimate.model_validate(cached_val)
+        )
+    if stage_a_estimate is None:
+        stage_a_estimate = estimate_trip_cost(
+            trip_inputs=trip_inputs,
+            client=client,
+            model_name=model_name,
+        )
+        if cost_cache is not None:
+            cost_cache[sig] = stage_a_estimate.model_dump()
+
+    breakdown = stage_a_estimate.to_breakdown()
+    feasibility_summary = evaluate_budget_breakdown(breakdown, trip_inputs)
+    feasibility = feasibility_summary["feasibility"]
+    est_total = int(feasibility_summary["estimated_total_inr"])
+
+    stage_b_prompt = build_itinerary_prompt(
+        trip_inputs=trip_inputs,
+        cost_estimate=stage_a_estimate,
+        feasibility_summary=feasibility_summary,
+    )
+    stage_b_system = (
+        "You are WanderWise, a realistic and candid AI travel planner. "
+        "Always return valid JSON matching the ItineraryNarrative schema. "
+        "Respect the exact Stage A cost breakdown provided in the prompt: never inflate costs, "
+        "never contradict the feasibility status, never fabricate a full multi-day schedule when "
+        "status is 'insufficient', and never invent live fares, hotel rates, or live weather."
+    )
+    response = _call_gemini_json(
+        prompt=stage_b_prompt,
+        system_instruction=stage_b_system,
+        response_schema=ItineraryNarrative,
+        temperature=0.5,
+        client=client,
+        model_name=model_name,
+    )
+    narrative = parse_narrative_response(response)
+
+    if feasibility != "insufficient" and not narrative.days:
+        raise TravelPlannerError(
+            "Gemini did not return the daily itinerary schedule. Please click 'Generate Again' to retry."
+        )
+
+    final_itinerary = TravelItinerary(
+        destination_intro=narrative.destination_intro,
+        budget_feasibility=feasibility,
+        estimated_minimum_budget_inr=est_total,
+        cost_assumptions=list(stage_a_estimate.cost_assumptions),
+        infeasibility_reasons=list(narrative.infeasibility_reasons) if feasibility == "insufficient" else [],
+        recommended_adjustments=list(narrative.recommended_adjustments),
+        unused_budget_explanation=narrative.unused_budget_explanation if feasibility == "generous" else "",
+        days=[] if feasibility == "insufficient" else list(narrative.days),
+        budget_breakdown=breakdown,
+        budget_assessment=narrative.budget_assessment,
+        accommodation_suggestions=list(narrative.accommodation_suggestions),
+        transportation_recommendations=list(narrative.transportation_recommendations),
+        practical_tips=list(narrative.practical_tips),
+        packing_checklist=list(narrative.packing_checklist),
+    )
+    return validate_itinerary_output(final_itinerary, trip_inputs)
 
 
 # ---------------------------------------------------------------------------
@@ -786,8 +1168,8 @@ Instructions:
    - Set `has_itinerary_modification` to true.
    - Provide a concise `modification_summary`.
    - Provide the complete revised `updated_day` object with the exact existing `day_number`.
-   - If the change increases or reduces trip expenses, provide an updated `updated_budget_breakdown` with all 5 non-negative integer INR categories reflecting the new total trip cost. Otherwise set `updated_budget_breakdown` to null.
-   - Never fabricate live hotel prices, live flight fares, or live weather forecasts.
+   - If the change increases or reduces trip expenses, provide an updated `updated_budget_breakdown` with all 6 non-negative integer INR categories (`intercity_transportation_inr`, `accommodation_inr`, `food_inr`, `local_transportation_inr`, `activities_sightseeing_inr`, `miscellaneous_inr`) keeping unchanged categories equal to the current estimate. Otherwise set `updated_budget_breakdown` to null.
+   - Never inflate expenses to absorb available budget, and never fabricate live hotel prices, live flight fares, or live weather forecasts.
 """.strip()
 
     system_instruction = (
@@ -806,6 +1188,7 @@ Instructions:
     reply = parse_assistant_response(response)
     if reply.updated_budget_breakdown is not None:
         categories = (
+            reply.updated_budget_breakdown.intercity_transportation_inr,
             reply.updated_budget_breakdown.accommodation_inr,
             reply.updated_budget_breakdown.food_inr,
             reply.updated_budget_breakdown.local_transportation_inr,
@@ -950,7 +1333,9 @@ def format_itinerary_as_text(
     travellers = summary["travellers"]
     per_person_est = summary["per_person_estimated_inr"]
     user_budget = summary["user_budget_inr"]
+    shortfall = summary["budget_shortfall_inr"]
     remaining = summary["remaining_budget_inr"]
+    nights = int(trip_inputs.get("nights", max(0, int(trip_inputs["days"]) - 1)))
 
     lines = [
         "============================================================",
@@ -959,12 +1344,12 @@ def format_itinerary_as_text(
         f"Departure City    : {trip_inputs['departure_city']}",
         f"Destination       : {trip_inputs['destination']}",
         f"Travel Dates      : {trip_inputs['departure_date']} to {trip_inputs['return_date']}",
-        f"Duration          : {trip_inputs['days']} Day(s)",
+        f"Duration          : {trip_inputs['days']} Day(s) / {nights} Night(s)",
         f"Travellers        : {travellers}",
         f"Travel Style      : {trip_inputs['travel_style']}",
         f"Budget Preference : {trip_inputs['budget_preference']}",
         f"Interests         : {', '.join(trip_inputs['interests'])}",
-        f"Max Budget Limit  : INR {user_budget:,}",
+        f"Entered Budget    : INR {user_budget:,}",
     ]
     if trip_inputs.get("preferences"):
         lines.append(f"Preferences       : {trip_inputs['preferences']}")
@@ -983,8 +1368,9 @@ def format_itinerary_as_text(
             itinerary.destination_intro,
             "",
             "------------------------------------------------------------",
-            "BUDGET BREAKDOWN (AI-GENERATED ESTIMATES IN INR)",
+            "BUDGET BREAKDOWN (INDEPENDENT ESTIMATE IN INR)",
             "------------------------------------------------------------",
+            f"Intercity Transportation   : INR {budget.intercity_transportation_inr:,}",
             f"Accommodation              : INR {budget.accommodation_inr:,}",
             f"Food                       : INR {budget.food_inr:,}",
             f"Local Transportation       : INR {budget.local_transportation_inr:,}",
@@ -992,19 +1378,16 @@ def format_itinerary_as_text(
             f"Miscellaneous Expenses     : INR {budget.miscellaneous_inr:,}",
             f"Estimated Total (Group)    : INR {estimated_total:,}",
             f"Estimated Cost Per Person  : INR {per_person_est:,}",
+            f"Budget Shortfall           : INR {shortfall:,}",
+            f"Remaining Budget           : INR {remaining:,}",
+            f"Budget Feasibility         : {summary['feasibility'].upper()}",
         ]
     )
 
-    if remaining >= 0:
-        lines.append(f"Estimated Remaining Budget : INR {remaining:,}")
-    else:
-        lines.append(f"Budget Shortfall (Est.)    : INR {abs(remaining):,}")
-
-    lines.append(f"Budget Feasibility         : {itinerary.budget_feasibility.upper()}")
-    if itinerary.estimated_minimum_budget_inr > 0:
-        lines.append(
-            f"Estimated Minimum Budget   : INR {itinerary.estimated_minimum_budget_inr:,}"
-        )
+    if itinerary.cost_assumptions:
+        lines.append("\nCost Estimation Assumptions:")
+        for item in itinerary.cost_assumptions:
+            lines.append(f"- {item}")
 
     if itinerary.budget_assessment:
         lines.extend(["", f"Budget Assessment: {itinerary.budget_assessment}"])
@@ -2445,30 +2828,31 @@ def render_budget_section(
     itinerary: TravelItinerary,
     trip_inputs: dict[str, Any],
 ) -> None:
-    """Display group total, per-person estimate, remaining budget, feasibility, and 5 categories."""
+    """Display Stage A independent cost breakdown (6 categories) and Stage B feasibility."""
     budget = itinerary.budget_breakdown
     summary = compute_budget_summary(itinerary, trip_inputs)
     target_budget_inr = summary["user_budget_inr"]
     estimated_total = summary["estimated_total_inr"]
     per_person_estimated = summary["per_person_estimated_inr"]
+    shortfall = summary["budget_shortfall_inr"]
     remaining = summary["remaining_budget_inr"]
+    feasibility = summary["feasibility"]
+    nights = int(trip_inputs.get("nights", max(0, int(trip_inputs["days"]) - 1)))
 
     st.markdown(
         """
         <div class="ww-section-header" style="margin-top: 1.5rem;">
             <div class="ww-section-eyebrow">Financial Overview</div>
-            <h3 class="ww-section-title" style="font-size: 1.45rem;">Budget Breakdown &amp; Feasibility (AI-Generated Estimates)</h3>
+            <h3 class="ww-section-title" style="font-size: 1.45rem;">Independent Trip Cost Estimate &amp; Budget Feasibility</h3>
             <p class="ww-section-sub">
-                Estimated INR expenses for your group and per traveller under your selected budget mode.
+                Stage A estimates real-world group expenses from your route, nights, and experience tier; Stage B compares that total against your entered budget.
             </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    if itinerary.budget_feasibility == "insufficient":
-        min_budget = itinerary.estimated_minimum_budget_inr or estimated_total
-        min_per_person = round(min_budget / summary["travellers"])
+    if feasibility == "insufficient":
         reasons_html = "".join(
             f"<li>{html.escape(r)}</li>" for r in itinerary.infeasibility_reasons
         )
@@ -2478,33 +2862,29 @@ def render_budget_section(
         st.markdown(
             f"""
             <div class="ww-budget-assessment ww-budget-assessment-warn">
-                <strong>Budget Insufficient for a Realistic {trip_inputs['days']}-Day Trip</strong><br/>
-                Your entered budget of <strong>₹{target_budget_inr:,}</strong> is below the realistic
-                minimum cost of approximately <strong>₹{min_budget:,}</strong>
-                (about <strong>₹{min_per_person:,}</strong> per person) for {summary['travellers']} traveller(s)
-                in {html.escape(trip_inputs['destination'])}.
+                <strong>Budget Shortfall for Your {trip_inputs['days']}-Day / {nights}-Night Trip</strong><br/>
+                Your entered budget of <strong>₹{target_budget_inr:,}</strong> falls short by
+                <strong>₹{shortfall:,}</strong> against the independent estimated trip cost of
+                <strong>₹{estimated_total:,}</strong> (about <strong>₹{per_person_estimated:,}</strong>
+                per person for {summary['travellers']} traveller(s) under {html.escape(trip_inputs['travel_style'])} / {html.escape(trip_inputs['budget_preference'])}).
                 {f'<div style="margin-top:0.5rem;"><strong>Key cost drivers:</strong><ul style="margin:0.25rem 0 0 1.2rem;">{reasons_html}</ul></div>' if reasons_html else ''}
-                {f'<div style="margin-top:0.5rem;"><strong>Recommended adjustments:</strong><ul style="margin:0.25rem 0 0 1.2rem;">{adjustments_html}</ul></div>' if adjustments_html else ''}
+                {f'<div style="margin-top:0.5rem;"><strong>Realistic alternatives:</strong><ul style="margin:0.25rem 0 0 1.2rem;">{adjustments_html}</ul></div>' if adjustments_html else ''}
             </div>
             """,
             unsafe_allow_html=True,
         )
 
     summary_cols = st.columns(4, gap="small")
-    summary_cols[0].metric("Entered Budget Limit", f"₹{target_budget_inr:,}")
+    summary_cols[0].metric("Entered Budget", f"₹{target_budget_inr:,}")
     summary_cols[1].metric("Estimated Total (Group)", f"₹{estimated_total:,}")
     summary_cols[2].metric("Estimated Per Person", f"₹{per_person_estimated:,}")
-    if remaining >= 0:
-        summary_cols[3].metric("Remaining Budget (Est.)", f"₹{remaining:,}")
+    if shortfall > 0:
+        summary_cols[3].metric("Budget Shortfall", f"₹{shortfall:,}")
     else:
-        summary_cols[3].metric(
-            "Budget Shortfall (Est.)",
-            f"₹{abs(remaining):,}",
-            delta=f"-₹{abs(remaining):,}",
-            delta_color="inverse",
-        )
+        summary_cols[3].metric("Remaining Budget", f"₹{remaining:,}")
 
     categories = [
+        ("Intercity Transportation", budget.intercity_transportation_inr),
         ("Accommodation", budget.accommodation_inr),
         ("Food", budget.food_inr),
         ("Local Transportation", budget.local_transportation_inr),
@@ -2512,43 +2892,68 @@ def render_budget_section(
         ("Miscellaneous Expenses", budget.miscellaneous_inr),
     ]
 
-    cat_cols = st.columns(5, gap="small")
     denominator = estimated_total if estimated_total > 0 else 1
-    for col, (label, amount) in zip(cat_cols, categories):
-        share_pct = round((amount / denominator) * 100)
-        with col:
-            st.markdown(
-                f"""
-                <div class="ww-budget-card">
-                    <div class="ww-budget-cat">{html.escape(label)}</div>
-                    <div class="ww-budget-amt">₹{amount:,}</div>
-                    <div class="ww-budget-bar-bg">
-                        <div class="ww-budget-bar-fill" style="width: {min(share_pct, 100)}%;"></div>
+    for row_start in (0, 3):
+        cat_cols = st.columns(3, gap="medium")
+        for col, (label, amount) in zip(cat_cols, categories[row_start : row_start + 3]):
+            share_pct = round((amount / denominator) * 100) if estimated_total > 0 else 0
+            bar_width = min(max(share_pct, 0), 100)
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="ww-budget-card">
+                        <div class="ww-budget-cat">{html.escape(label)}</div>
+                        <div class="ww-budget-amt">₹{amount:,}</div>
+                        <div class="ww-budget-bar-bg">
+                            <div class="ww-budget-bar-fill" style="width: {bar_width}%;"></div>
+                        </div>
+                        <div class="ww-budget-share">{share_pct}% of est. total</div>
                     </div>
-                    <div class="ww-budget-share">{share_pct}% of est. total</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-    if target_budget_inr > 0:
-        ratio = min(estimated_total / target_budget_inr, 1.0)
+    if shortfall > 0 and estimated_total > 0:
+        coverage_ratio = min(max(target_budget_inr / estimated_total, 0.0), 1.0)
+        coverage_pct = round((target_budget_inr / estimated_total) * 100)
+        st.progress(
+            coverage_ratio,
+            text=(
+                f"Entered budget covers {coverage_pct}% of estimated ₹{estimated_total:,} "
+                f"trip cost (Shortfall: ₹{shortfall:,})"
+            ),
+        )
+    elif target_budget_inr > 0:
+        ratio = min(max(estimated_total / target_budget_inr, 0.0), 1.0)
         pct = round((estimated_total / target_budget_inr) * 100)
         st.progress(
             ratio,
-            text=f"Estimated expenditure vs. entered budget: {pct}% of ₹{target_budget_inr:,}",
+            text=(
+                f"Estimated trip cost uses {pct}% of entered ₹{target_budget_inr:,} budget "
+                f"(Remaining: ₹{remaining:,})"
+            ),
         )
 
-    if itinerary.budget_assessment:
-        warn_cls = (
-            " ww-budget-assessment-warn"
-            if (remaining < 0 or itinerary.budget_feasibility == "insufficient")
-            else ""
+    if itinerary.cost_assumptions:
+        assumptions_items = "".join(
+            f"<li>{html.escape(item)}</li>" for item in itinerary.cost_assumptions
         )
         st.markdown(
             f"""
+            <div class="ww-budget-assessment">
+                <strong>Estimation Basis (Independent Stage A Assumptions):</strong>
+                <ul style="margin:0.35rem 0 0 1.2rem;">{assumptions_items}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    if itinerary.budget_assessment:
+        warn_cls = " ww-budget-assessment-warn" if feasibility == "insufficient" else ""
+        st.markdown(
+            f"""
             <div class="ww-budget-assessment{warn_cls}">
-                <strong>Budget Planning Insight ({html.escape(trip_inputs['budget_preference'])}):</strong>
+                <strong>Budget Feasibility Assessment ({html.escape(trip_inputs['budget_preference'])}):</strong>
                 {html.escape(itinerary.budget_assessment)}
             </div>
             """,
@@ -2938,6 +3343,7 @@ def render_itinerary_output(
         for item in trip_inputs["interests"]
     )
 
+    nights = int(trip_inputs.get("nights", max(0, int(trip_inputs["days"]) - 1)))
     st.markdown(
         f"""
         <div class="ww-summary-card">
@@ -2945,7 +3351,7 @@ def render_itinerary_output(
             <h2 class="ww-summary-title">{safe_dep_city} &rarr; {safe_dest_title} ({trip_inputs['days']}-Day Plan)</h2>
             <div class="ww-meta-pills">
                 <span class="ww-pill ww-pill-warm">{safe_dep_date} to {safe_ret_date}</span>
-                <span class="ww-pill">{trip_inputs['days']} Day(s)</span>
+                <span class="ww-pill">{trip_inputs['days']} Day(s) / {nights} Night(s)</span>
                 <span class="ww-pill">{trip_inputs['travellers']} Traveller(s)</span>
                 <span class="ww-pill">{safe_style} Style</span>
                 <span class="ww-pill">{safe_budget_pref}</span>
@@ -2996,7 +3402,10 @@ def render_itinerary_output(
         if st.button("Generate Again", key="regenerate_plan_btn", use_container_width=True):
             with st.spinner("Crafting a fresh itinerary variation for you..."):
                 try:
-                    new_itinerary = generate_itinerary(trip_inputs)
+                    sig = get_estimation_signature(trip_inputs)
+                    stage_a_cache = st.session_state.setdefault("stage_a_cache", {})
+                    stage_a_cache.pop(sig, None)
+                    new_itinerary = generate_itinerary(trip_inputs, cost_cache=stage_a_cache)
                     st.session_state["itinerary"] = new_itinerary.model_dump()
                     st.session_state["chat_history"] = []
                     st.session_state["pending_modification"] = None
@@ -3262,6 +3671,8 @@ def main() -> None:
         st.session_state["pending_modification"] = None
     if "packing_checked" not in st.session_state:
         st.session_state["packing_checked"] = {}
+    if "stage_a_cache" not in st.session_state:
+        st.session_state["stage_a_cache"] = {}
 
     inject_custom_css()
     render_navbar()
@@ -3367,15 +3778,15 @@ def main() -> None:
             options=list(BUDGET_PREFERENCES.keys()),
             index=list(BUDGET_PREFERENCES.keys()).index(DEFAULT_BUDGET_PREFERENCE),
             horizontal=True,
-            help="Controls whether WanderWise prioritises savings, mid-range balance, or richer experiences within your budget limit.",
+            help="Sets your accommodation, dining, and transport quality tier for cost estimation, then compares against your entered budget.",
         )
 
         st.markdown(
             """
             <div class="ww-budget-helper">
-                <strong>Budget Saver:</strong> Economical stays &amp; activities to save money &nbsp;&bull;&nbsp;
+                <strong>Budget Saver:</strong> Economical stays, local food &amp; transit &nbsp;&bull;&nbsp;
                 <strong>Balanced Experience:</strong> Comfortable mid-range quality &nbsp;&bull;&nbsp;
-                <strong>Premium / Use My Budget:</strong> Richer stays &amp; curated experiences (~85–95% when worthwhile)
+                <strong>Premium / Use My Budget:</strong> Upscale stays, private transport &amp; curated experiences
             </div>
             """,
             unsafe_allow_html=True,
@@ -3430,11 +3841,14 @@ def main() -> None:
                 st.warning(err)
         elif cleaned_inputs is not None:
             with st.spinner(
-                f"Designing your {cleaned_inputs['days']}-day getaway from "
+                f"Estimating trip costs & designing your {cleaned_inputs['days']}-day getaway from "
                 f"{cleaned_inputs['departure_city']} to {cleaned_inputs['destination']}..."
             ):
                 try:
-                    itinerary = generate_itinerary(cleaned_inputs)
+                    itinerary = generate_itinerary(
+                        cleaned_inputs,
+                        cost_cache=st.session_state["stage_a_cache"],
+                    )
                     st.session_state["itinerary"] = itinerary.model_dump()
                     st.session_state["trip_inputs"] = cleaned_inputs
                     st.session_state["chat_history"] = []
